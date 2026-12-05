@@ -1,0 +1,15 @@
+{
+  "name": "xbtools",
+  "version": "0.1.0",
+  "description": "Unified CLI toolkit for Original Xbox and Xbox 360 disc images",
+  "license": "GPL-3.0-or-later",
+  "dependencies": [
+    "cli11",
+    "openssl",
+    "zlib",
+    "zstd",
+    "lz4",
+    "nlohmann-json",
+    "curl"
+  ]
+}
