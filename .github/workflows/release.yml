@@ -41,9 +41,7 @@ jobs:
       - name: Package
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          mkdir -p dist
-          tar -C build -czf "dist/xbtools-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" xbtools
-          cp LICENSE README.md ATTRIBUTION.md dist/
+          tar -czf "xbtools-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" -C build xbtools
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -59,5 +57,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          files: |
+            *.tar.gz
+            *.zip
           generate_release_notes: true
