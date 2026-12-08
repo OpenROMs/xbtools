@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -13,9 +12,6 @@ permissions:
 jobs:
   build:
     name: Build (${{ matrix.name }})
-    # Pull requests only need the cheap Linux build; the full matrix runs for
-    # tags, main and manual dispatches.
-    if: github.event_name != 'pull_request' || matrix.name == 'linux-x86_64'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
