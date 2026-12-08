@@ -23,6 +23,9 @@ add_subdirectory(vendor/zarchive EXCLUDE_FROM_ALL)
 # here so we do not depend on imported-target scope from the subdirectory.
 find_library(ZSTD_LIBRARY NAMES zstd REQUIRED)
 find_library(LZ4_LIBRARY NAMES lz4 REQUIRED)
+# Homebrew installs lz4 headers outside the compiler's default search path on
+# Apple Silicon (/opt/homebrew/include), so ask CMake where they are.
+find_path(LZ4_INCLUDE_DIR NAMES lz4.h lz4frame.h lz4hc.h REQUIRED)
 
 file(GLOB_RECURSE XBTOOLS_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
@@ -35,6 +38,7 @@ target_include_directories(xbtools PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
     "${CMAKE_CURRENT_SOURCE_DIR}/vendor/zarchive/include"
+    "${LZ4_INCLUDE_DIR}"
 )
 
 target_link_libraries(xbtools PRIVATE
