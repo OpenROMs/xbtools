@@ -112,7 +112,9 @@ jobs:
             echo "::error::unbundled Homebrew dylib remains in the macOS binary"
             exit 1
           fi
-          codesign --force --sign - dist/libs/*.dylib
+          if ls dist/libs/*.dylib > /dev/null 2>&1; then
+            codesign --force --sign - dist/libs/*.dylib
+          fi
           codesign --force --sign - dist/xbtools
 
       - name: Package (Unix)
