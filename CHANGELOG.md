@@ -2,6 +2,22 @@
 
 All notable changes to XBTools are documented here.
 
+## [1.0.0] - 2026-12-08
+
+### Fixed
+- `convert` failed with `Directory creation error ... Invalid argument []` when
+  the output was a bare filename such as `-o game.iso`; only paths with a
+  directory component worked.
+- `verify` crashed on a CSO whose embedded XBE metadata pointed past the end of
+  the image; the out-of-range sector is now reported as a normal error.
+- The CLI build no longer pulls in wxWidgets on Windows, so the Windows binary
+  is a plain CLI executable. Language files are located portably on Linux,
+  macOS and Windows.
+
+### Added
+- Release workflow building Linux (x86_64, arm64), macOS (arm64, x86_64) and
+  Windows (x86_64) binaries with a help-based smoke test per platform.
+
 ## [0.1.0] - 2026-12-05
 
 ### Added

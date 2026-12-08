@@ -1,9 +1,9 @@
-name: Build and release
+name: Release
 
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -12,52 +12,151 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    name: Build (${{ matrix.name }})
+    # Pull requests only need the cheap Linux build; the full matrix runs for
+    # tags, main and manual dispatches.
+    if: github.event_name != 'pull_request' || matrix.name == 'linux-x86_64'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+          - name: macos-arm64
+            os: macos-latest
+          - name: macos-x86_64
+            os: macos-15-intel
+          - name: windows-x86_64
+            os: windows-latest
+
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install dependencies
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config \
             libssl-dev zlib1g-dev libzstd-dev liblz4-dev libcurl4-openssl-dev
 
-      - name: Configure
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install cmake openssl@3 zlib zstd lz4 curl dylibbundler
+
+      - name: Configure (Linux)
+        if: runner.os == 'Linux'
         run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 
+      - name: Configure (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix zstd);$(brew --prefix lz4);$(brew --prefix zlib);$(brew --prefix curl)"
+
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          # Static triplet so the archive does not need vcpkg DLLs at runtime.
+          cmake -B build -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+
       - name: Build
-        run: cmake --build build --parallel
+        run: cmake --build build --config Release --parallel 4
 
-      - name: Smoke test
+      - name: Smoke test (Unix)
+        if: runner.os != 'Windows'
         run: |
-          ./build/xbtools --help
-          ./build/xbtools convert --help
-          ./build/xbtools verify --help
-          ./build/xbtools extract --help
-          ./build/xbtools list --help
-          ./build/xbtools rewrite --help
+          ./build/xbtools --version
+          for sub in convert verify extract list rewrite; do
+            ./build/xbtools "$sub" --help > /dev/null
+          done
 
-      - name: Package
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
         run: |
-          tar -czf "xbtools-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" -C build xbtools
+          .\build\Release\xbtools.exe --version
+          foreach ($sub in 'convert','verify','extract','list','rewrite') {
+            .\build\Release\xbtools.exe $sub --help | Out-Null
+            if ($LASTEXITCODE -ne 0) { Write-Error "xbtools $sub --help failed"; exit 1 }
+          }
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+      - name: Round-trip test (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          work="$(mktemp -d)"
+          mkdir -p "$work/src"
+          # A 0x1000-byte XBEH header is enough to build an image from a dir.
+          printf 'XBEH' > "$work/src/default.xbe"
+          head -c 4092 /dev/zero >> "$work/src/default.xbe"
+          head -c 4096 /dev/urandom > "$work/src/data.bin"
+          ./build/xbtools convert -i "$work/src" -o "$work/game.iso" --iso
+          test -s "$work/game.iso"
+          ./build/xbtools list -i "$work/game.iso" | grep -q data.bin
+          ./build/xbtools verify -i "$work/game.iso" > /dev/null
+          ./build/xbtools convert -i "$work/game.iso" -o "$work/game.cso" --cso
+          ./build/xbtools verify -i "$work/game.cso" > /dev/null
+          ./build/xbtools extract -i "$work/game.iso" -o "$work/out"
+          test -f "$work/out/data.bin"
+          rm -rf "$work"
+
+      - name: Make binary self-contained (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p dist/libs
+          cp build/xbtools dist/
+          dylibbundler -od -b -x dist/xbtools -d dist/libs -p @executable_path/libs/
+          if otool -L dist/xbtools | grep -E '^\s+/(opt/homebrew|usr/local)'; then
+            echo "::error::unbundled Homebrew dylib remains in the macOS binary"
+            exit 1
+          fi
+          codesign --force --sign - dist/libs/*.dylib
+          codesign --force --sign - dist/xbtools
+
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p dist
+          if [ "${{ runner.os }}" != "macOS" ]; then
+            cp build/xbtools dist/
+          fi
+          cp README.md LICENSE ATTRIBUTION.md CHANGELOG.md dist/
+          tar -czf xbtools-${{ matrix.name }}.tar.gz -C dist .
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build\Release\xbtools.exe dist\
+          Copy-Item README.md, LICENSE, ATTRIBUTION.md, CHANGELOG.md dist\
+          Compress-Archive -Path dist\* -DestinationPath xbtools-${{ matrix.name }}.zip
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: xbtools-linux-x86_64
+          name: xbtools-${{ matrix.name }}
           path: |
-            build/xbtools
-            LICENSE
-            README.md
-            ATTRIBUTION.md
+            xbtools-*.tar.gz
+            xbtools-*.zip
+          if-no-files-found: error
 
-      - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  release:
+    name: Attach artifacts to release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          files: |
-            *.tar.gz
-            *.zip
+          path: artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
           generate_release_notes: true

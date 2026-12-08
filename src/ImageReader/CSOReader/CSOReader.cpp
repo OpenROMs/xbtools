@@ -81,6 +81,13 @@ void CSOReader::verify_and_populate_index_infos()
 
 void CSOReader::read_sector(const uint32_t sector, char* out_buffer)
 {
+    // Malformed XBE metadata can ask for a sector past the image; without this
+    // guard the index lookup below walks off the vector.
+    if (sector + 1 >= index_infos_.size())
+    {
+        throw XGDException(ErrCode::ISO_INVALID, HERE(), "sector index out of range");
+    }
+
     size_t read_len = index_infos_[sector + 1].value - index_infos_[sector].value;
     int file_idx = (index_infos_[sector].value > part_1_size_) ? 1 : 0;
 

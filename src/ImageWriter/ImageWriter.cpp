@@ -49,6 +49,11 @@ std::unique_ptr<ImageWriter> ImageWriter::create_instance(const std::filesystem:
 
 void ImageWriter::create_directory(const std::filesystem::path& dir_path) 
 {
+    // A bare output name like "game.iso" has no parent directory to create.
+    if (dir_path.empty())
+    {
+        return;
+    }
     if (!std::filesystem::exists(dir_path)) 
     {
         try 

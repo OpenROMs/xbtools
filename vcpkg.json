@@ -1,6 +1,6 @@
 {
   "name": "xbtools",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Unified CLI toolkit for Original Xbox and Xbox 360 disc images",
   "license": "GPL-3.0-or-later",
   "dependencies": [

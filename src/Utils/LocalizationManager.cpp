@@ -1,7 +1,9 @@
 #include "LocalizationManager.h"
 #include "EmbeddedLanguages.h"
-// wx XML/locale headers are only available when building with wxWidgets (GUI build or Windows)
-#if defined(ENABLE_GUI) || defined(_WIN32)
+// wx XML/locale headers are only available in the GUI build; the CLI build
+// parses the same <string name="..."> XML with a stdlib-only reader so that
+// Windows does not need wxWidgets.
+#if defined(ENABLE_GUI)
 #ifndef ANDROID_BUILD
 #include <wx/xml/xml.h>
 #include <wx/sstream.h>
@@ -10,9 +12,17 @@
 #include <wx/intl.h>
 #endif
 #endif
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#if defined(__linux__) && !defined(ENABLE_GUI)
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#elif defined(__linux__) && !defined(ENABLE_GUI)
 #include <unistd.h>
 #endif
 #include "XGDLog.h"
@@ -179,13 +189,8 @@ void LocalizationManager::load_default_fallback_strings()
     strings_["cli_msg_files_in_image"] = "Files in image:";
 }
 
-#ifdef _WIN32
-#include <windows.h>
-#include <winnls.h>
-#endif
-
-// Full wx-based implementation for GUI builds and Windows
-#if (defined(ENABLE_GUI) || defined(_WIN32)) && !defined(ANDROID_BUILD)
+// Full wx-based implementation for GUI builds
+#if defined(ENABLE_GUI) && !defined(ANDROID_BUILD)
 static std::string detect_system_language()
 {
     std::string l;
@@ -399,7 +404,36 @@ void LocalizationManager::init(const std::string& preferred_lang)
 
 #else
 
-// Linux CLI (no wxWidgets): pure stdlib implementation
+// CLI build (no wxWidgets): pure stdlib implementation
+
+// Directory holding the running executable, used to find languages/<lang>.xml.
+static std::string executable_directory_cli()
+{
+#if defined(_WIN32)
+    char buf[MAX_PATH] = {};
+    DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return {};
+    std::string exe_path(buf, n);
+    auto slash = exe_path.find_last_of("\\/");
+    return (slash == std::string::npos) ? std::string() : exe_path.substr(0, slash);
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string buf(size + 1, '\0');
+    if (_NSGetExecutablePath(buf.data(), &size) != 0) return {};
+    std::error_code ec;
+    std::filesystem::path exe_path = std::filesystem::weakly_canonical(std::filesystem::path(buf.c_str()), ec);
+    if (ec) exe_path = std::filesystem::path(buf.c_str());
+    return exe_path.parent_path().string();
+#else
+    char buf[4096] = {};
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n <= 0) return {};
+    std::string exe_path(buf, static_cast<size_t>(n));
+    auto slash = exe_path.find_last_of('/');
+    return (slash == std::string::npos) ? std::string() : exe_path.substr(0, slash);
+#endif
+}
 
 static std::string detect_system_language_cli()
 {
@@ -489,12 +523,8 @@ void LocalizationManager::init(const std::string& preferred_lang)
 
     // Try to load external language override from disk
     std::vector<std::string> candidate_paths;
-    // Determine executable directory via /proc/self/exe on Linux
-    char exe_buf[4096] = {};
-    ssize_t len = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
-    if (len > 0) {
-        std::string exe_path(exe_buf, len);
-        std::string exe_dir = exe_path.substr(0, exe_path.rfind('/'));
+    const std::string exe_dir = executable_directory_cli();
+    if (!exe_dir.empty()) {
         candidate_paths.push_back(exe_dir + "/languages/" + lang + ".xml");
         candidate_paths.push_back(exe_dir + "/../languages/" + lang + ".xml");
     }

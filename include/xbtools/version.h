@@ -2,6 +2,6 @@
 #define XBTOOLS_VERSION_H
 
 #define XBTOOLS_NAME    "XBTools"
-#define XBTOOLS_VERSION "0.1.0"
+#define XBTOOLS_VERSION "1.0.0"
 
 #endif // XBTOOLS_VERSION_H
