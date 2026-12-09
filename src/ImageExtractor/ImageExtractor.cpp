@@ -144,7 +144,7 @@ void ImageExtractor::extract_file_xbe_patch(const Xiso::DirectoryEntry& dir_entr
             image_reader_.read_sector(current_sector, cert_buffer.data());
             current_sector++;
 
-            if (current_sector <= image_reader_.total_sectors())
+            if (current_sector < image_reader_.total_sectors())
             {
                 image_reader_.read_sector(current_sector, cert_buffer.data() + Xiso::SECTOR_SIZE);
                 current_sector++;

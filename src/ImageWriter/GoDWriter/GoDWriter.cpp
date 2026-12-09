@@ -300,20 +300,21 @@ std::vector<std::filesystem::path> GoDWriter::write_data_files(const std::filesy
 {
     ImageReader& image_reader = *image_reader_;
     uint32_t sector_offset = static_cast<uint32_t>(image_reader.image_offset() / Xiso::SECTOR_SIZE);
-    uint32_t last_sector = image_reader.total_sectors();
+    // total_sectors() is a count, so it is also the exclusive end sector.
+    uint32_t end_sector = image_reader.total_sectors();
     const std::unordered_set<uint32_t>* data_sectors;
 
     if (scrub) 
     {
         data_sectors = &image_reader.data_sectors();
-        last_sector = std::min(image_reader.max_data_sector(), last_sector);
+        end_sector = std::min(image_reader.max_data_sector() + 1, end_sector);
     }
 
-    uint32_t total_out_sectors = last_sector - sector_offset;
+    uint32_t total_out_sectors = end_sector - sector_offset;
     uint32_t total_out_data_blocks = num_blocks(static_cast<size_t>(total_out_sectors) * Xiso::SECTOR_SIZE);
     uint32_t total_out_parts = num_parts(total_out_data_blocks);
 
-    prog_total_ = last_sector - sector_offset;
+    prog_total_ = end_sector - sector_offset;
     prog_processed_ = 0;
 
     XGDLog(Debug) << "Total data blocks: " << total_out_data_blocks << " total parts: " << total_out_parts << XGDLog::Endl;  
@@ -335,11 +336,11 @@ std::vector<std::filesystem::path> GoDWriter::write_data_files(const std::filesy
 
     XGDLog() << "Writing data files" << XGDLog::Endl;
 
-    while (current_sector <= last_sector) 
+    while (current_sector < end_sector) 
     {
         uint32_t current_out_sector = current_sector - sector_offset;
         uint32_t contiguous = get_contiguous_sectors(current_out_sector);
-        uint32_t read_sectors = std::min(last_sector - current_sector + 1, contiguous);
+        uint32_t read_sectors = std::min(end_sector - current_sector, contiguous);
 
         image_reader.read_sectors(current_sector, read_sectors, buffer.data());
 
@@ -400,45 +401,47 @@ std::vector<std::filesystem::path> GoDWriter::get_part_paths(const std::filesyst
     return out_part_paths;
 }
 
-void GoDWriter::write_hashtables(const std::vector<std::filesystem::path>& part_paths) 
+void GoDWriter::write_hashtables(const std::vector<std::filesystem::path>& part_paths)
 {
     /*  For each sub hashtable, each of it's following data blocks are hashed (204),
-        all those hashes are then written to the sub hashtable, 
+        all those hashes are then written to the sub hashtable,
         each sub hashtable block's hash is then written to the master hashtable */
 
-    prog_total_ = part_paths.size() - 1;
+    prog_total_ = part_paths.size();
     prog_processed_ = 0;
 
     XGDLog() << "Writing hash tables" << XGDLog::Endl;
 
-    for (auto& part_path : part_paths) 
+    for (auto& part_path : part_paths)
     {
-        uint32_t blocks_left = num_blocks(std::filesystem::file_size(part_path));
-        uint32_t sub_hashtables = (blocks_left - 1) / (GoD::DATA_BLOCKS_PER_SHT + 1) + ((blocks_left - 1) % (GoD::DATA_BLOCKS_PER_SHT + 1) ? 1 : 0);
+        // Block 0 holds the master hash table and each group of data blocks is
+        // preceded by its own hash table block.
+        uint32_t total_blocks = num_blocks(std::filesystem::file_size(part_path));
+        uint32_t sub_hashtables = (total_blocks - 1 + GoD::DATA_BLOCKS_PER_SHT) / (GoD::DATA_BLOCKS_PER_SHT + 1);
+        uint32_t data_blocks_left = total_blocks - 1 - sub_hashtables;
 
         std::fstream current_file(part_path, std::ios::binary | std::ios::in | std::ios::out);
-        if (!current_file.is_open()) 
+        if (!current_file.is_open())
         {
             throw XGDException(ErrCode::FILE_OPEN, HERE(), part_path.string());
         }
 
         current_file.seekp(GoD::BLOCK_SIZE, std::ios::beg);
-        blocks_left--;
 
         std::vector<SHA1Hash> master_hashtable;
 
-        for (uint32_t i = 0; i < sub_hashtables; ++i) 
+        for (uint32_t i = 0; i < sub_hashtables; ++i)
         {
-            uint32_t blocks_in_sht = std::min(static_cast<uint32_t>(GoD::DATA_BLOCKS_PER_SHT), blocks_left);
-            std::vector<char> sht_data_buffer(blocks_in_sht * GoD::BLOCK_SIZE, 0);
+            uint32_t blocks_in_sht = std::min(static_cast<uint32_t>(GoD::DATA_BLOCKS_PER_SHT), data_blocks_left);
+            std::vector<char> sht_data_buffer(static_cast<size_t>(blocks_in_sht) * GoD::BLOCK_SIZE, 0);
             std::vector<SHA1Hash> sub_hashtable;
             sub_hashtable.reserve(blocks_in_sht);
 
+            // Skip the hash table block that precedes this group of data blocks.
             current_file.seekp(GoD::BLOCK_SIZE, std::ios::cur);
-            blocks_left--;
 
             current_file.read(sht_data_buffer.data(), sht_data_buffer.size());
-            if (current_file.fail()) 
+            if (current_file.fail())
             {
                 throw XGDException(ErrCode::FILE_READ, HERE());
             }
@@ -447,7 +450,7 @@ void GoDWriter::write_hashtables(const std::vector<std::filesystem::path>& part_
             {
                 sub_hashtable.push_back(compute_sha1(sht_data_buffer.data() + (b * GoD::BLOCK_SIZE), GoD::BLOCK_SIZE));
             }
-            blocks_left -= blocks_in_sht;
+            data_blocks_left -= blocks_in_sht;
 
             uint64_t position = current_file.tellp();
 
@@ -455,12 +458,12 @@ void GoDWriter::write_hashtables(const std::vector<std::filesystem::path>& part_
             current_file.write(reinterpret_cast<const char*>(sub_hashtable.data()), sub_hashtable.size() * sizeof(SHA1Hash));
             current_file.seekp(position, std::ios::beg);
 
-            // Zero padded to block size, then hashed 
+            // Zero padded to block size, then hashed
             std::vector<char> sub_hashtable_buffer(GoD::BLOCK_SIZE, 0);
             std::memcpy(sub_hashtable_buffer.data(), sub_hashtable.data(), std::min(sub_hashtable.size() * sizeof(SHA1Hash), static_cast<size_t>(GoD::BLOCK_SIZE)));
             master_hashtable.push_back(compute_sha1(sub_hashtable_buffer.data(), GoD::BLOCK_SIZE));
 
-            if (blocks_left == 0) 
+            if (data_blocks_left == 0)
             {
                 break;
             }

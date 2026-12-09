@@ -96,9 +96,13 @@ jobs:
           test -s "$work/game.iso"
           ./build/xbtools list -i "$work/game.iso" | grep -q data.bin
           ./build/xbtools verify -i "$work/game.iso" > /dev/null
-          ./build/xbtools convert -i "$work/game.iso" -o "$work/game.cso" --cso
-          ./build/xbtools verify -i "$work/game.cso" > /dev/null
-          ./build/xbtools extract -i "$work/game.iso" -o "$work/out"
+          for fmt in cso cci god zar; do
+            ./build/xbtools convert -i "$work/game.iso" -o "$work/game.$fmt" --$fmt
+            ./build/xbtools verify -i "$work/game.$fmt" > /dev/null
+            ./build/xbtools extract -i "$work/game.$fmt" -o "$work/out-$fmt" > /dev/null
+            cmp "$work/out-$fmt/data.bin" "$work/src/data.bin"
+          done
+          ./build/xbtools extract -i "$work/game.iso" -o "$work/out" > /dev/null
           test -f "$work/out/data.bin"
           rm -rf "$work"
 
