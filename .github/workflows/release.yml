@@ -104,6 +104,12 @@ jobs:
           done
           ./build/xbtools extract -i "$work/game.iso" -o "$work/out" > /dev/null
           test -f "$work/out/data.bin"
+          # The CSO/CCI writers compress on a worker pool; repeat the run so a
+          # batch-synchronisation bug cannot slip through on a lucky schedule.
+          for i in $(seq 1 20); do
+            ./build/xbtools convert -i "$work/game.iso" -o "$work/rep.cso" --cso > /dev/null
+            ./build/xbtools convert -i "$work/game.iso" -o "$work/rep.cci" --cci > /dev/null
+          done
           rm -rf "$work"
 
       - name: Make binary self-contained (macOS)

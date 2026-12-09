@@ -346,16 +346,26 @@ void CCIWriter::write_file_from_dir(std::ofstream& out_file, std::vector<CCI::In
 
 void CCIWriter::thread_worker()
 {
+    uint64_t seen_generation = 0;
+
     while (true)
     {
+        std::shared_ptr<Batch> batch;
         {
             std::unique_lock<std::mutex> lock(batch_mutex_);
-            cv_start_.wait(lock, [this] { return stop_flag_ || batch_ctx_.has_work; });
+            // A worker that finished its share early must not re-enter the
+            // batch it just helped complete, so wait for a new generation.
+            cv_start_.wait(lock, [this, seen_generation] {
+                return stop_flag_ || (batch_active_ && batch_generation_ != seen_generation);
+            });
 
-            if (stop_flag_ && !batch_ctx_.has_work)
+            if (!batch_active_)
             {
                 return;
             }
+
+            seen_generation = batch_generation_;
+            batch = batch_;
         }
 
         constexpr uint32_t STEAL_CHUNK = 8;
@@ -363,18 +373,18 @@ void CCIWriter::thread_worker()
 
         while (true)
         {
-            uint32_t sec_start = batch_ctx_.next_sector.fetch_add(STEAL_CHUNK, std::memory_order_relaxed);
-            if (sec_start >= batch_ctx_.num_sectors) break;
+            uint32_t sec_start = batch->next_sector.fetch_add(STEAL_CHUNK, std::memory_order_relaxed);
+            if (sec_start >= batch->num_sectors) break;
 
-            uint32_t sec_end = std::min(sec_start + STEAL_CHUNK, batch_ctx_.num_sectors);
+            uint32_t sec_end = std::min(sec_start + STEAL_CHUNK, batch->num_sectors);
             for (uint32_t sec = sec_start; sec < sec_end; ++sec)
             {
-                const char* in_ptr = batch_ctx_.in_buffer + (static_cast<size_t>(sec) * Xiso::SECTOR_SIZE);
-                char* out_ptr = batch_ctx_.out_buffer + (static_cast<size_t>(sec) * max_size);
+                const char* in_ptr = batch->in_buffer + (static_cast<size_t>(sec) * Xiso::SECTOR_SIZE);
+                char* out_ptr = batch->out_buffer + (static_cast<size_t>(sec) * max_size);
 
                 int compressed_size = LZ4_compress_HC(in_ptr, out_ptr, Xiso::SECTOR_SIZE, Xiso::SECTOR_SIZE, compression_level_);
 
-                CompressedTaskResult& result = batch_ctx_.results[sec];
+                CompressedTaskResult& result = batch->results[sec];
                 result.sector_idx = sec;
                 result.compressed_size = compressed_size;
                 result.compressed = compressed_size > 0 && compressed_size < static_cast<int>(Xiso::SECTOR_SIZE - (4 + ALIGN_MULT));
@@ -382,10 +392,10 @@ void CCIWriter::thread_worker()
             }
         }
 
-        if (batch_ctx_.active_workers.fetch_sub(1, std::memory_order_acq_rel) == 1)
+        if (batch->active_workers.fetch_sub(1, std::memory_order_acq_rel) == 1)
         {
             std::lock_guard<std::mutex> lock(batch_mutex_);
-            batch_ctx_.has_work = false;
+            batch_active_ = false;
             cv_done_.notify_one();
         }
     }
@@ -409,22 +419,25 @@ void CCIWriter::compress_and_write_sectors_managed(std::ofstream& out_file, std:
 
     uint32_t num_workers = static_cast<uint32_t>(thread_pool_.size());
 
+    auto batch = std::make_shared<Batch>();
+    batch->in_buffer = in_buffer;
+    batch->out_buffer = batch_compress_buffer_.data();
+    batch->results = batch_results_.data();
+    batch->num_sectors = num_sectors;
+    batch->active_workers.store(num_workers, std::memory_order_relaxed);
+
     {
         std::lock_guard<std::mutex> lock(batch_mutex_);
-        batch_ctx_.in_buffer = in_buffer;
-        batch_ctx_.out_buffer = batch_compress_buffer_.data();
-        batch_ctx_.results = batch_results_.data();
-        batch_ctx_.num_sectors = num_sectors;
-        batch_ctx_.next_sector.store(0, std::memory_order_relaxed);
-        batch_ctx_.active_workers.store(num_workers, std::memory_order_relaxed);
-        batch_ctx_.has_work = true;
+        batch_ = batch;
+        batch_active_ = true;
+        ++batch_generation_;
     }
 
     cv_start_.notify_all();
 
     {
         std::unique_lock<std::mutex> lock(batch_mutex_);
-        cv_done_.wait(lock, [this] { return !batch_ctx_.has_work; });
+        cv_done_.wait(lock, [this] { return !batch_active_; });
     }
 
     for (uint32_t i = 0; i < num_sectors; ++i)

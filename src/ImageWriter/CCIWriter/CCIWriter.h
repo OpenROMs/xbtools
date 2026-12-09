@@ -36,7 +36,10 @@ private:
         bool compressed{false};
     };
 
-    struct BatchContext 
+    // One heap object per batch, shared with the workers. A worker keeps its
+    // own reference, so a worker that wakes late can only ever touch the batch
+    // it was handed -- never the next one.
+    struct Batch
     {
         const char* in_buffer{nullptr};
         char* out_buffer{nullptr};
@@ -44,13 +47,14 @@ private:
         uint32_t num_sectors{0};
         std::atomic<uint32_t> next_sector{0};
         std::atomic<uint32_t> active_workers{0};
-        bool has_work{false};
     };
 
     const int ALIGN_MULT = 1 << CCI::INDEX_ALIGNMENT;
 
     std::vector<std::thread> thread_pool_;
-    BatchContext batch_ctx_;
+    std::shared_ptr<Batch> batch_;
+    bool batch_active_{false};
+    uint64_t batch_generation_{0};
     std::vector<char> batch_compress_buffer_;
     std::vector<CompressedTaskResult> batch_results_;
     std::mutex batch_mutex_;
